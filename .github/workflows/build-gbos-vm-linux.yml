@@ -27,9 +27,7 @@ concurrency:
 
 jobs:
   build:
-    # The project documents ~100 GB of free disk. This larger runner provides
-    # enough room for the 19 GB recovery image, Android NDK, Mesa build tree,
-    # donor image, and final output.
+    # Standard hosted runner; reclaim unused preinstalled tools before building.
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -56,12 +54,19 @@ jobs:
             patch xz-utils zstd file unzip zip ca-certificates
           df -h
 
+      - name: Reclaim unused runner storage
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h "$GITHUB_WORKSPACE"
+
       - name: Verify runner disk capacity
         run: |
           available_gib=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -dc '0-9')
           echo "Available workspace disk: ${available_gib} GiB"
           if [ "$available_gib" -lt 95 ]; then
-            echo "::error::This build needs approximately 100 GiB free disk. Check available runner storage before building."
+            echo "::error::This build needs approximately 100 GiB free disk. Free more disk space before building."
             exit 1
           fi
 
