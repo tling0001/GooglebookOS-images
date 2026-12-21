@@ -27,8 +27,8 @@ concurrency:
 
 jobs:
   build:
-    # Standard hosted runner; reclaim unused preinstalled tools before building.
-    runs-on: ubuntu-24.04
+    # Track the latest stable GitHub-hosted Ubuntu image.
+    runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
       GBOS_USERDATA_GIB: ${{ inputs.userdata_gib }}
