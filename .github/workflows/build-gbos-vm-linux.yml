@@ -111,7 +111,7 @@ jobs:
           unset 'args[n-1]'
           loop=$(sudo losetup --find --show --read-only --offset "$offset" "$image")
           trap 'sudo losetup --detach "$loop"' EXIT
-          /usr/bin/dump.erofs "${args[@]}" "$loop"
+          sudo /usr/bin/dump.erofs "${args[@]}" "$loop"
           EOF
           chmod +x "$RUNNER_TEMP/erofs-bin/dump.erofs"
           echo "$RUNNER_TEMP/erofs-bin" >> "$GITHUB_PATH"
