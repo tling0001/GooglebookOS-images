@@ -87,6 +87,35 @@ jobs:
         working-directory: gbos-vm-linux
         run: ./fetch_kernel_modules.sh
 
+      - name: Provide offset-compatible dump.erofs
+        run: |
+          mkdir -p "$RUNNER_TEMP/erofs-bin"
+          cat > "$RUNNER_TEMP/erofs-bin/dump.erofs" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          offset=""
+          args=()
+          for arg in "$@"; do
+            case "$arg" in
+              --offset=*) offset="${arg#--offset=}" ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          if [[ -z "$offset" ]]; then
+            exec /usr/bin/dump.erofs "$@"
+          fi
+          # Ubuntu's dump.erofs lacks --offset. Expose the image at that
+          # byte offset as a read-only loop device instead.
+          n=${#args[@]}
+          image="${args[n-1]}"
+          unset 'args[n-1]'
+          loop=$(sudo losetup --find --show --read-only --offset "$offset" "$image")
+          trap 'sudo losetup --detach "$loop"' EXIT
+          /usr/bin/dump.erofs "${args[@]}" "$loop"
+          EOF
+          chmod +x "$RUNNER_TEMP/erofs-bin/dump.erofs"
+          echo "$RUNNER_TEMP/erofs-bin" >> "$GITHUB_PATH"
+
       - name: Fetch and unpack Cuttlefish donor
         working-directory: gbos-vm-linux
         run: |
