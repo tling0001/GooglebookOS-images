@@ -1,0 +1,128 @@
+name: Build Googlebook VM Linux image
+
+on:
+  workflow_dispatch:
+    inputs:
+      userdata_gib:
+        description: "Expanded userdata partition size in GiB"
+        required: true
+        default: "16"
+        type: choice
+        options:
+          - "16"
+          - "24"
+          - "32"
+      build_guest_mesa:
+        description: "Build Android guest Venus and VirGL graphics drivers"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gbos-vm-linux-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # The project documents ~100 GB of free disk. This larger runner provides
+    # enough room for the 19 GB recovery image, Android NDK, Mesa build tree,
+    # donor image, and final output.
+    runs-on: ubuntu-24.04-8core
+    timeout-minutes: 360
+    env:
+      GBOS_USERDATA_GIB: ${{ inputs.userdata_gib }}
+      GBOS_FORCE: "1"
+      ANDROID_API: "37"
+      ANDROID_NDK: ${{ github.workspace }}/android-ndk-r30
+
+    steps:
+      - name: Check out build scripts
+        uses: actions/checkout@v4
+        with:
+          repository: chaitan3/gbos-vm-linux
+          ref: master
+          path: gbos-vm-linux
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bison flex git curl wget python3 python3-pip \
+            lz4 erofs-utils e2fsprogs qemu-utils meson ninja-build pkg-config \
+            patch xz-utils zstd file unzip zip ca-certificates
+          df -h
+
+      - name: Verify runner disk capacity
+        run: |
+          available_gib=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -dc '0-9')
+          echo "Available workspace disk: ${available_gib} GiB"
+          if [ "$available_gib" -lt 95 ]; then
+            echo "::error::This build needs approximately 100 GiB free disk. Use a larger GitHub-hosted runner."
+            exit 1
+          fi
+
+      - name: Download Android NDK r30
+        run: |
+          curl -fL --retry 3 \
+            https://dl.google.com/android/repository/android-ndk-r30-linux.zip \
+            -o "$RUNNER_TEMP/android-ndk-r30.zip"
+          unzip -q "$RUNNER_TEMP/android-ndk-r30.zip" -d "$GITHUB_WORKSPACE"
+          rm -f "$RUNNER_TEMP/android-ndk-r30.zip"
+          test -x "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android37-clang"
+
+      - name: Fetch Google recovery image
+        working-directory: gbos-vm-linux
+        run: ./fetch_recovery_image.sh
+
+      - name: Fetch Android kernel modules
+        working-directory: gbos-vm-linux
+        run: ./fetch_kernel_modules.sh
+
+      - name: Fetch and unpack Cuttlefish donor
+        working-directory: gbos-vm-linux
+        run: |
+          ./fetch_cuttlefish_donor.sh 16373615
+          python3 unpack_cuttlefish_donor.py \
+            aosp_cf_x86_64_only_phone-img-16373615.zip donor
+          rm -f aosp_cf_x86_64_only_phone-img-16373615.zip
+
+      - name: Prepare VM firmware and initrd
+        working-directory: gbos-vm-linux
+        run: ./prepare.sh
+
+      - name: Build guest Mesa drivers
+        if: inputs.build_guest_mesa
+        working-directory: gbos-vm-linux
+        run: ./build_guest_mesa.sh
+
+      - name: Build Googlebook VM security image
+        working-directory: gbos-vm-linux
+        run: ./build_security_image.sh
+
+      - name: Upload generated VM image
+        uses: actions/upload-artifact@v4
+        with:
+          name: googlebook-vm-linux-${{ github.run_number }}
+          path: |
+            gbos-vm-linux/image-security/googlebook-security.bin
+            gbos-vm-linux/image-security/initrd
+            gbos-vm-linux/image-security/manifest.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gbos-vm-linux-build-logs-${{ github.run_number }}
+          path: |
+            gbos-vm-linux/image-security/
+            gbos-vm-linux/mesa-build/
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
