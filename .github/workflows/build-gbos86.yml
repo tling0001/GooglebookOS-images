@@ -1,0 +1,116 @@
+name: Build gbOS86 image
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Image type to build
+        required: true
+        type: choice
+        options:
+          - standard
+          - looper
+        default: standard
+      data_size:
+        description: Looper userdata size in GB (only used for looper)
+        required: false
+        default: "64"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gbos86-image-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build gbOS86 (${{ inputs.build_type }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      # Keep the experimental open-source thermal HAL out of this first CI test.
+      GBOS_OPEN_SOURCE_ALPHA: "0"
+      GBOS_RADV: "0"
+      # Do not try to build the optional Latitude 7320 sensor sub-HAL.
+      GBOS_SENSOR_BUILD_INPUTS: ""
+
+    steps:
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/local/.ghcup
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Check build prerequisites and available disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v docker
+          command -v python3
+          command -v curl
+          command -v tar
+          command -v xz
+          docker info
+          available_gb="$(df -BG --output=avail / | tail -1 | tr -dc '0-9')"
+          echo "Available disk space: ${available_gb} GB"
+          if [ "${available_gb}" -lt 30 ]; then
+            echo "::error::gbOS86 needs roughly 35 GB of working space; this runner has less than 30 GB free."
+            exit 1
+          fi
+
+      - name: Clone gbOS86 build tools
+        run: |
+          git clone --depth 1 https://github.com/linuxkid473/gbos-x86.git gbos-x86
+          cd gbos-x86
+          git log -1 --oneline
+
+      - name: Build standard image
+        if: inputs.build_type == 'standard'
+        working-directory: gbos-x86
+        run: ./build.sh --standard -y --no-open-source-alpha
+
+      - name: Build persistent looper image
+        if: inputs.build_type == 'looper'
+        working-directory: gbos-x86
+        run: ./build.sh --looper --data-size "${{ inputs.data_size }}" -y --no-open-source-alpha
+
+      - name: Show generated images
+        if: always()
+        shell: bash
+        run: |
+          if [ -d gbos-x86/dist ]; then
+            find gbos-x86/dist -maxdepth 1 -type f -name '*.img' -printf '%f (%s bytes)\n'
+            du -sh gbos-x86/dist || true
+          fi
+          df -h /
+
+      - name: Upload gbOS86 disk image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gbOS86-${{ inputs.build_type }}-${{ github.run_number }}
+          path: gbos-x86/dist/*.img
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gbOS86-build-logs-${{ github.run_number }}
+          path: |
+            gbos-x86/build/
+            gbos-x86/lapis/
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
