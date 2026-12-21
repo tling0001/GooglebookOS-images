@@ -51,7 +51,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bison flex git curl wget python3 python3-pip \
             lz4 erofs-utils e2fsprogs qemu-utils meson ninja-build pkg-config \
-            patch xz-utils zstd file unzip zip ca-certificates
+            patch xz-utils zstd file unzip zip ca-certificates \
+            autoconf automake libtool liblz4-dev liblzma-dev libzstd-dev uuid-dev
           df -h
 
       - name: Reclaim unused runner storage
@@ -87,6 +88,16 @@ jobs:
         working-directory: gbos-vm-linux
         run: ./fetch_kernel_modules.sh
 
+      - name: Build newer erofs-utils with --cat support
+        run: |
+          git clone --depth 1 --branch v1.9.4 https://github.com/erofs/erofs-utils.git "$RUNNER_TEMP/erofs-utils"
+          cd "$RUNNER_TEMP/erofs-utils"
+          ./autogen.sh
+          ./configure --prefix="$RUNNER_TEMP/erofs-install" --enable-lzma
+          make -j"$(nproc)"
+          make install
+          "$RUNNER_TEMP/erofs-install/bin/dump.erofs" --help 2>&1 | grep -- --cat
+
       - name: Provide offset-compatible dump.erofs
         run: |
           mkdir -p "$RUNNER_TEMP/erofs-bin"
@@ -102,7 +113,7 @@ jobs:
             esac
           done
           if [[ -z "$offset" ]]; then
-            exec /usr/bin/dump.erofs "$@"
+            exec "$RUNNER_TEMP/erofs-install/bin/dump.erofs" "$@"
           fi
           # Ubuntu's dump.erofs lacks --offset. Expose the image at that
           # byte offset as a read-only loop device instead.
@@ -111,7 +122,7 @@ jobs:
           unset 'args[n-1]'
           loop=$(sudo losetup --find --show --read-only --offset "$offset" "$image")
           trap 'sudo losetup --detach "$loop"' EXIT
-          sudo /usr/bin/dump.erofs "${args[@]}" "$loop"
+          sudo "$RUNNER_TEMP/erofs-install/bin/dump.erofs" "${args[@]}" "$loop"
           EOF
           chmod +x "$RUNNER_TEMP/erofs-bin/dump.erofs"
           echo "$RUNNER_TEMP/erofs-bin" >> "$GITHUB_PATH"
