@@ -30,7 +30,7 @@ jobs:
     # The project documents ~100 GB of free disk. This larger runner provides
     # enough room for the 19 GB recovery image, Android NDK, Mesa build tree,
     # donor image, and final output.
-    runs-on: ubuntu-24.04-8core
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
       GBOS_USERDATA_GIB: ${{ inputs.userdata_gib }}
@@ -61,7 +61,7 @@ jobs:
           available_gib=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -dc '0-9')
           echo "Available workspace disk: ${available_gib} GiB"
           if [ "$available_gib" -lt 95 ]; then
-            echo "::error::This build needs approximately 100 GiB free disk. Use a larger GitHub-hosted runner."
+            echo "::error::This build needs approximately 100 GiB free disk. Check available runner storage before building."
             exit 1
           fi
 
