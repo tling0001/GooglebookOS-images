@@ -159,12 +159,27 @@ jobs:
         working-directory: gbos-vm-linux
         run: ./build_security_image.sh
 
+      - name: Convert VM BIN image to compressed QCOW2
+        working-directory: gbos-vm-linux/image-security
+        shell: bash
+        run: |
+          set -euo pipefail
+          input="googlebook-security.bin"
+          output="googlebook-security.qcow2"
+
+          test -s "$input"
+          qemu-img info --output=json "$input"
+          qemu-img convert -p -f raw -O qcow2 -c "$input" "$output"
+          qemu-img check "$output"
+          qemu-img info "$output"
+          rm -- "$input"
+
       - name: Upload generated VM image
         uses: actions/upload-artifact@v4
         with:
           name: googlebook-vm-linux-${{ github.run_number }}
           path: |
-            gbos-vm-linux/image-security/googlebook-security.bin
+            gbos-vm-linux/image-security/googlebook-security.qcow2
             gbos-vm-linux/image-security/initrd
             gbos-vm-linux/image-security/manifest.json
           if-no-files-found: error
