@@ -174,11 +174,27 @@ jobs:
           qemu-img info "$output"
           rm -- "$input"
 
+      - name: Prepare standalone boot bundle
+        working-directory: gbos-vm-linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The published disk is QCOW2; adapt the launcher defaults and QEMU format.
+          sed -i \
+            -e 's|googlebook-security\.bin|googlebook-security.qcow2|g' \
+            -e 's|format=raw,file=|format=qcow2,file=|g' \
+            boot_vm.sh
+          test -s firmware/kernel
+          test -s image-security/initrd
+          test -s image-security/googlebook-security.qcow2
+
       - name: Upload generated VM image
         uses: actions/upload-artifact@v4
         with:
           name: googlebook-vm-linux-${{ github.run_number }}
           path: |
+            gbos-vm-linux/boot_vm.sh
+            gbos-vm-linux/firmware/kernel
             gbos-vm-linux/image-security/googlebook-security.qcow2
             gbos-vm-linux/image-security/initrd
             gbos-vm-linux/image-security/manifest.json
