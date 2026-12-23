@@ -52,7 +52,8 @@ jobs:
             build-essential bison flex git curl wget python3 python3-pip \
             lz4 erofs-utils e2fsprogs qemu-utils meson ninja-build pkg-config \
             patch xz-utils zstd file unzip zip ca-certificates \
-            autoconf automake libtool liblz4-dev liblzma-dev libzstd-dev uuid-dev
+            autoconf automake libtool liblz4-dev liblzma-dev libzstd-dev uuid-dev \
+            python3-mako
           df -h
 
       - name: Reclaim unused runner storage
