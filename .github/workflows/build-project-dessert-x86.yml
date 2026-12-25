@@ -33,109 +33,101 @@ concurrency:
 jobs:
   build:
     name: Build Project Dessert x86 (${{ inputs.build_type }})
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 360
 
     env:
-      # The experimental sensor sub-HAL needs private/prepared build inputs;
-      # don't attempt to build it on a clean GitHub-hosted runner.
       DESSERT_SENSOR_BUILD_INPUTS: ""
       DESSERT_IPU6_CAMERA_BRIDGE: "1"
 
     steps:
-      - name: Free runner disk space
-        shell: bash
-        run: |
-          set -euxo pipefail
-          df -h /
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/share/boost
-          sudo rm -rf /usr/local/.ghcup
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force || true
-          sudo apt-get clean
-          df -h /
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Check build prerequisites and available disk
-        shell: bash
+      - name: Install QEMU image tools
+        shell: pwsh
         run: |
-          set -euo pipefail
-          command -v docker
-          command -v python3
-          command -v curl
-          command -v tar
-          command -v xz
-          docker info
-          available_gb="$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -dc '0-9')"
-          echo "Available workspace disk: ${available_gb} GiB"
-          if [ "${available_gb}" -lt 36 ]; then
-            echo "::error::Project Dessert x86 needs about 35 GiB free disk; this runner has less than 36 GiB available after cleanup."
-            exit 1
-          fi
-
-      - name: Install image conversion tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils
+          choco install qemu -y --no-progress
+          $qemu = "C:\Program Files\qemu"
+          if (Test-Path "$qemu\qemu-img.exe") {
+            "$qemu" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
           qemu-img --version
 
+      - name: Check build prerequisites and available disk
+        shell: pwsh
+        run: |
+          $python = Get-Command python -ErrorAction Stop
+          $qemu = Get-Command qemu-img -ErrorAction Stop
+          Write-Host "Python: $($python.Source)"
+          Write-Host "QEMU image tools: $($qemu.Source)"
+          $root = [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)
+          $driveName = $root.Substring(0,1)
+          $drive = Get-PSDrive -Name $driveName
+          $freeGiB = [math]::Floor($drive.Free / 1GB)
+          Write-Host "Available workspace disk: $freeGiB GiB"
+          if ($freeGiB -lt 36) {
+            throw "Project Dessert x86 needs about 35 GiB free disk; only $freeGiB GiB is available."
+          }
+          python --version
+
       - name: Clone Project Dessert x86
+        shell: pwsh
         run: |
           git clone --depth 1 https://github.com/Stark869/project-dessert-x86.git project-dessert-x86
+          if (!(Test-Path project-dessert-x86/build.cmd)) { throw "Upstream build.cmd is missing." }
+          if (!(Test-Path project-dessert-x86/tools/build_windows.py)) { throw "Upstream Windows builder is missing." }
           git -C project-dessert-x86 log -1 --oneline
-          test -s project-dessert-x86/build.sh
-          test -s project-dessert-x86/lapis/parts.sha256
 
-      - name: Build standard installer image
+      - name: Build standard installer image with build.cmd
         if: inputs.build_type == 'standard'
-        working-directory: project-dessert-x86
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          ./build.sh --standard -y
+          Set-Location project-dessert-x86
+          cmd /c "build.cmd --standard -y"
+          if ($LASTEXITCODE -ne 0) { throw "build.cmd --standard failed with exit code $LASTEXITCODE" }
 
-      - name: Build persistent looper image
+      - name: Build persistent looper image with build.cmd
         if: inputs.build_type == 'looper'
-        working-directory: project-dessert-x86
-        shell: bash
+        shell: pwsh
         env:
           DATA_SIZE: ${{ inputs.data_size }}
         run: |
-          set -euo pipefail
-          ./build.sh --looper --data-size "$DATA_SIZE" -y
+          Set-Location project-dessert-x86
+          cmd /c "build.cmd --looper --data-size %DATA_SIZE% -y"
+          if ($LASTEXITCODE -ne 0) { throw "build.cmd --looper failed with exit code $LASTEXITCODE" }
 
       - name: Convert generated IMG files to compressed QCOW2
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          shopt -s nullglob
-          images=(project-dessert-x86/dist/*.img)
-          if [ "${#images[@]}" -eq 0 ]; then
-            echo "::error::No .img files were produced in project-dessert-x86/dist."
-            exit 1
-          fi
-
-          for image in "${images[@]}"; do
-            qcow2="${image%.img}.qcow2"
-            echo "Converting $image to $qcow2"
-            qemu-img info --output=json "$image"
-            qemu-img convert -p -f raw -O qcow2 -c "$image" "$qcow2"
-            qemu-img check "$qcow2"
-            qemu-img info "$qcow2"
-            rm -- "$image"
-          done
+          $images = @(Get-ChildItem "project-dessert-x86/dist" -Filter "*.img" -File)
+          if ($images.Count -eq 0) {
+            throw "No .img files were produced in project-dessert-x86/dist."
+          }
+          foreach ($image in $images) {
+            $qcow2 = [System.IO.Path]::ChangeExtension($image.FullName, ".qcow2")
+            Write-Host "Converting $($image.FullName) to $qcow2"
+            qemu-img info --output=json $image.FullName
+            if ($LASTEXITCODE -ne 0) { throw "qemu-img could not inspect $($image.Name)" }
+            qemu-img convert -p -f raw -O qcow2 -c $image.FullName $qcow2
+            if ($LASTEXITCODE -ne 0) { throw "QCOW2 conversion failed for $($image.Name)" }
+            qemu-img check $qcow2
+            if ($LASTEXITCODE -ne 0) { throw "QCOW2 validation failed for $qcow2" }
+            qemu-img info $qcow2
+            if ($LASTEXITCODE -ne 0) { throw "Could not inspect $qcow2" }
+            Remove-Item $image.FullName -Force
+          }
 
       - name: Show build output and disk usage
         if: always()
-        shell: bash
+        shell: pwsh
         run: |
-          if [ -d project-dessert-x86/dist ]; then
-            find project-dessert-x86/dist -maxdepth 1 -type f -printf '%f (%s bytes)\n'
-            du -sh project-dessert-x86/dist || true
-          fi
-          df -h /
+          if (Test-Path project-dessert-x86/dist) {
+            Get-ChildItem project-dessert-x86/dist -File | Select-Object Name, Length
+          }
+          Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
 
       - name: Upload Project Dessert x86 image
         if: success()
