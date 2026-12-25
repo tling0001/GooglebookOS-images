@@ -50,11 +50,23 @@ jobs:
         shell: pwsh
         run: |
           choco install qemu -y --no-progress
-          $qemu = "C:\Program Files\qemu"
-          if (Test-Path "$qemu\qemu-img.exe") {
-            "$qemu" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          # Chocolatey package versions can install QEMU under different directories.
+          # Locate the actual executable instead of assuming a fixed install path.
+          $searchRoots = @(
+            "C:\Program Files",
+            "C:\Program Files (x86)",
+            "$env:ChocolateyInstall\lib\qemu"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $qemuImg = Get-ChildItem -Path $searchRoots -Filter "qemu-img.exe" -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $qemuImg) {
+            throw "QEMU installed, but qemu-img.exe was not found under the standard program and Chocolatey directories."
           }
-          qemu-img --version
+          $qemuDir = $qemuImg.Directory.FullName
+          Write-Host "Found qemu-img at: $($qemuImg.FullName)"
+          $qemuDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $qemuImg.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw "qemu-img --version failed." }
 
       - name: Check build prerequisites and available disk
         shell: pwsh
