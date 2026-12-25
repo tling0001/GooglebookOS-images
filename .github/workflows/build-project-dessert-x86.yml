@@ -1,0 +1,160 @@
+name: Build Project Dessert x86 image
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Image type to build
+        required: true
+        type: choice
+        options:
+          - standard
+          - looper
+        default: standard
+      data_size:
+        description: Looper userdata size in GiB (only used for looper)
+        required: true
+        type: choice
+        options:
+          - "8"
+          - "16"
+          - "24"
+          - "32"
+          - "64"
+        default: "8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-dessert-x86-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Project Dessert x86 (${{ inputs.build_type }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    env:
+      # The experimental sensor sub-HAL needs private/prepared build inputs;
+      # don't attempt to build it on a clean GitHub-hosted runner.
+      DESSERT_SENSOR_BUILD_INPUTS: ""
+      DESSERT_IPU6_CAMERA_BRIDGE: "1"
+
+    steps:
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euxo pipefail
+          df -h /
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/local/.ghcup
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Check build prerequisites and available disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v docker
+          command -v python3
+          command -v curl
+          command -v tar
+          command -v xz
+          docker info
+          available_gb="$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -dc '0-9')"
+          echo "Available workspace disk: ${available_gb} GiB"
+          if [ "${available_gb}" -lt 36 ]; then
+            echo "::error::Project Dessert x86 needs about 35 GiB free disk; this runner has less than 36 GiB available after cleanup."
+            exit 1
+          fi
+
+      - name: Install image conversion tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-utils
+          qemu-img --version
+
+      - name: Clone Project Dessert x86
+        run: |
+          git clone --depth 1 https://github.com/Stark869/project-dessert-x86.git project-dessert-x86
+          git -C project-dessert-x86 log -1 --oneline
+          test -s project-dessert-x86/build.sh
+          test -s project-dessert-x86/lapis/parts.sha256
+
+      - name: Build standard installer image
+        if: inputs.build_type == 'standard'
+        working-directory: project-dessert-x86
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build.sh --standard -y
+
+      - name: Build persistent looper image
+        if: inputs.build_type == 'looper'
+        working-directory: project-dessert-x86
+        shell: bash
+        env:
+          DATA_SIZE: ${{ inputs.data_size }}
+        run: |
+          set -euo pipefail
+          ./build.sh --looper --data-size "$DATA_SIZE" -y
+
+      - name: Convert generated IMG files to compressed QCOW2
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          images=(project-dessert-x86/dist/*.img)
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "::error::No .img files were produced in project-dessert-x86/dist."
+            exit 1
+          fi
+
+          for image in "${images[@]}"; do
+            qcow2="${image%.img}.qcow2"
+            echo "Converting $image to $qcow2"
+            qemu-img info --output=json "$image"
+            qemu-img convert -p -f raw -O qcow2 -c "$image" "$qcow2"
+            qemu-img check "$qcow2"
+            qemu-img info "$qcow2"
+            rm -- "$image"
+          done
+
+      - name: Show build output and disk usage
+        if: always()
+        shell: bash
+        run: |
+          if [ -d project-dessert-x86/dist ]; then
+            find project-dessert-x86/dist -maxdepth 1 -type f -printf '%f (%s bytes)\\n'
+            du -sh project-dessert-x86/dist || true
+          fi
+          df -h /
+
+      - name: Upload Project Dessert x86 image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Project-Dessert-x86-${{ inputs.build_type }}-${{ github.run_number }}
+          path: project-dessert-x86/dist/*.qcow2
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-dessert-x86-build-logs-${{ github.run_number }}
+          path: |
+            project-dessert-x86/build/
+            project-dessert-x86/dist/
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
