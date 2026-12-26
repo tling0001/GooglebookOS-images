@@ -22,6 +22,11 @@ on:
           - "32"
           - "64"
         default: "8"
+      gpu_software:
+        description: Set GPU_SOFTWARE=1 in dessert.cfg (enable software GPU rendering)
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +44,7 @@ jobs:
     env:
       DESSERT_SENSOR_BUILD_INPUTS: ""
       DESSERT_IPU6_CAMERA_BRIDGE: "1"
+      DESSERT_CFG_SET: ${{ inputs.gpu_software && 'GPU_SOFTWARE=1' || '' }}
 
     steps:
       - name: Set up Python
